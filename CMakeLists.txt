@@ -13,9 +13,15 @@ add_executable(GPA_calculator
     main.cpp
     GpaWindow.h
     GpaWindow.cpp
+    TrendDialog.h
+    TrendDialog.cpp
+    CurriculumParser.h
+    CurriculumParser.cpp
+    CurriculumDialog.h
+    CurriculumDialog.cpp
 )
 
-target_link_libraries(GPA_calculator PRIVATE Qt6::Widgets)
+target_link_libraries(GPA_calculator PRIVATE Qt6::Widgets z)
 
 # Windows 下生成 GUI 程序（不弹出控制台窗口）
 if (WIN32)

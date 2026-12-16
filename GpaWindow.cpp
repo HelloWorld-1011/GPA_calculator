@@ -1,4 +1,6 @@
 #include "GpaWindow.h"
+#include "TrendDialog.h"
+#include "CurriculumDialog.h"
 
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -23,6 +25,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <algorithm>
 #include <functional>
 
@@ -66,12 +69,19 @@ GpaWindow::GpaWindow(QWidget *parent)
     addBtn    = new QPushButton(this);
     removeBtn = new QPushButton(this);
     clearBtn  = new QPushButton(this);
-    calcBtn   = new QPushButton(this);
+    calcBtn       = new QPushButton(this);
+    trendBtn      = new QPushButton(this);
+    curriculumBtn = new QPushButton(this);
 
     auto *btnLayout = new QHBoxLayout;
     btnLayout->addWidget(addBtn);
     btnLayout->addWidget(removeBtn);
-    btnLayout->addWidget(clearBtn);
+    btnLayout->addWidget(trendBtn);
+
+    auto *actionLayout = new QHBoxLayout;
+    actionLayout->addWidget(calcBtn);
+    actionLayout->addWidget(clearBtn);
+    actionLayout->addWidget(curriculumBtn);
 
     // ---- 结果显示 ----
     currentResult = new QLabel("本学期 —", this);
@@ -94,7 +104,7 @@ GpaWindow::GpaWindow(QWidget *parent)
     mainLayout->addWidget(hintLabel);
     mainLayout->addWidget(table);
     mainLayout->addLayout(btnLayout);
-    mainLayout->addWidget(calcBtn);
+    mainLayout->addLayout(actionLayout);
     mainLayout->addWidget(currentResult);
     mainLayout->addWidget(totalResult);
 
@@ -102,7 +112,9 @@ GpaWindow::GpaWindow(QWidget *parent)
     connect(addBtn,    &QPushButton::clicked, this, &GpaWindow::addRow);
     connect(removeBtn, &QPushButton::clicked, this, &GpaWindow::removeSelectedRows);
     connect(clearBtn,  &QPushButton::clicked, this, &GpaWindow::clearCurrentSemester);
-    connect(calcBtn,   &QPushButton::clicked, this, &GpaWindow::calculate);
+    connect(calcBtn,       &QPushButton::clicked, this, &GpaWindow::calculate);
+    connect(trendBtn,      &QPushButton::clicked, this, &GpaWindow::showTrendChart);
+    connect(curriculumBtn, &QPushButton::clicked, this, &GpaWindow::showCurriculum);
 
     connect(addSemBtn,    &QPushButton::clicked, this, &GpaWindow::addSemester);
     connect(renameSemBtn, &QPushButton::clicked, this, &GpaWindow::renameSemester);
@@ -152,6 +164,8 @@ void GpaWindow::retranslateUi()
     removeBtn->setText(L("删除选中", "Remove Selected"));
     clearBtn->setText(L("清空本学期", "Clear Term"));
     calcBtn->setText(L("计算 GPA", "Calculate GPA"));
+    trendBtn->setText(L("变化趋势", "Trend Chart"));
+    curriculumBtn->setText(L("培养方案", "Curriculum"));
     // 注意：本函数只负责改文字，不得调用 calculate()（那会在表格尚未载入时用空表覆盖数据）
 }
 
@@ -192,8 +206,10 @@ void GpaWindow::commitTableToModel()
         Course c;
         if (english) { c.nameEn = curName; c.name = otherName; }
         else         { c.name = curName;   c.nameEn = otherName; }
-        c.credit = cellText(1);
-        c.score  = cellText(2);
+        c.credit     = cellText(1);
+        c.score      = cellText(2);
+        c.categoryId = nameItem ? nameItem->data(Qt::UserRole + 1).toString() : QString();
+        c.hours      = nameItem ? nameItem->data(Qt::UserRole + 2).toString() : QString();
         // 跳过完全空白的行（两种语言课名与学分、成绩都为空）
         if (c.name.isEmpty() && c.nameEn.isEmpty() && c.credit.isEmpty() && c.score.isEmpty())
             continue;
@@ -212,6 +228,8 @@ void GpaWindow::loadModelToTable()
             table->insertRow(row);
             auto *nameItem = new QTableWidgetItem(english ? c.nameEn : c.name);
             nameItem->setData(Qt::UserRole, english ? c.name : c.nameEn);
+            nameItem->setData(Qt::UserRole + 1, c.categoryId);
+            nameItem->setData(Qt::UserRole + 2, c.hours);
             table->setItem(row, 0, nameItem);
             table->setItem(row, 1, new QTableWidgetItem(c.credit));
             table->setItem(row, 2, new QTableWidgetItem(c.score));
@@ -315,6 +333,25 @@ void GpaWindow::removeSelectedRows()
 
 void GpaWindow::clearCurrentSemester()
 {
+    bool hasData = false;
+    for (int r = 0; r < table->rowCount(); ++r) {
+        for (int c = 0; c < 3; ++c) {
+            if (table->item(r, c) && !table->item(r, c)->text().trimmed().isEmpty()) {
+                hasData = true;
+                break;
+            }
+        }
+        if (hasData) break;
+    }
+    if (hasData) {
+        auto ret = QMessageBox::question(
+            this,
+            L("清空本学期", "Clear Term"),
+            L("确定清空本学期的所有课程吗？", "Clear all courses in the current term?"));
+        if (ret != QMessageBox::Yes)
+            return;
+    }
+
     table->setRowCount(0);
     addRow();
     addRow();
@@ -455,8 +492,8 @@ bool GpaWindow::accumulate(const Semester &sem, double &totalCredit, double &gpa
         // P/NP 课程：不计绩点与加权均分，仅 P（通过）计入已修学分
         QString grade = c.score.trimmed().toUpper();
         if (grade == "P" || grade == "NP") {
-            if (!okCredit)   { warn(L("学分不是有效数字。", "Credits is not a valid number.")); return false; }
-            if (credit <= 0) { warn(L("学分必须大于 0。", "Credits must be greater than 0."));   return false; }
+            if (!okCredit)  { warn(L("学分不是有效数字。", "Credits is not a valid number.")); return false; }
+            if (credit < 0) { warn(L("学分不能小于 0。", "Credits cannot be negative."));     return false; }
             if (grade == "P")
                 totalCredit += credit;
             continue;
@@ -468,7 +505,7 @@ bool GpaWindow::accumulate(const Semester &sem, double &totalCredit, double &gpa
 
         if (!okCredit || !okScore) { warn(L("学分或成绩不是有效数字（P/NP 课程请填写 P 或 NP）。",
                                             "Credits or score is not a valid number (use P or NP for pass/fail courses).")); return false; }
-        if (credit <= 0)           { warn(L("学分必须大于 0。", "Credits must be greater than 0."));        return false; }
+        if (credit < 0)            { warn(L("学分不能小于 0。", "Credits cannot be negative."));              return false; }
         if (score < 0 || score > 100) { warn(L("成绩应在 0~100 之间。", "Score must be between 0 and 100.")); return false; }
 
         totalCredit   += credit;
@@ -525,6 +562,150 @@ void GpaWindow::calculate()
     }
 }
 
+void GpaWindow::showTrendChart()
+{
+    commitTableToModel();
+    updateGpaColumn();
+
+    struct MergedBucket {
+        QString year;
+        int     startYearNum = 0;
+        bool    hasYearNum   = false;
+        int     mergedTerm   = 0;   // 0=第1学期，1=第2学期+第3学期（小学期）
+        bool    hasTerm2     = false;
+        bool    hasSummer    = false;
+        double  totalCredit   = 0.0;
+        double  gpaCredit     = 0.0;
+        double  weightedGpa   = 0.0;
+        double  weightedScore = 0.0;
+    };
+
+    QVector<MergedBucket> buckets;
+    static const QRegularExpression yearNumRe("(\\d+)");
+
+    for (const Semester &s : semesters) {
+        double sTotal = 0.0, sGpaCred = 0.0, sWGpa = 0.0, sWScore = 0.0;
+        // 校验所有学期输入，若有非法成绩/学分则弹窗提示并中止
+        if (!accumulate(s, sTotal, sGpaCred, sWGpa, sWScore, true))
+            return;
+
+        const QString normYear = s.year.trimmed();
+        const int mTerm = (s.term == 0) ? 0 : 1;   // 第2学期(1)与第3学期/小学期(2)合并
+
+        int idx = -1;
+        for (int i = 0; i < buckets.size(); ++i) {
+            if (buckets[i].year == normYear && buckets[i].mergedTerm == mTerm) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            MergedBucket b;
+            b.year = normYear;
+            b.mergedTerm = mTerm;
+            auto match = yearNumRe.match(normYear);
+            if (match.hasMatch()) {
+                b.hasYearNum   = true;
+                b.startYearNum = match.captured(1).toInt();
+            }
+            buckets.push_back(b);
+            idx = buckets.size() - 1;
+        }
+
+        MergedBucket &b = buckets[idx];
+        b.totalCredit   += sTotal;
+        b.gpaCredit     += sGpaCred;
+        b.weightedGpa   += sWGpa;
+        b.weightedScore += sWScore;
+
+        if (sTotal > 0.0 || sGpaCred > 0.0) {
+            if (s.term == 2)      b.hasSummer = true;
+            else if (s.term == 1) b.hasTerm2  = true;
+        }
+    }
+
+    // 校验全部通过后同步刷新主窗口统计文字
+    calculate();
+
+    // 按学年 + 合并后学期升序排列
+    std::sort(buckets.begin(), buckets.end(), [](const MergedBucket &a, const MergedBucket &b) {
+        if (a.hasYearNum != b.hasYearNum)
+            return a.hasYearNum;
+        if (a.hasYearNum && a.startYearNum != b.startYearNum)
+            return a.startYearNum < b.startYearNum;
+        if (a.year != b.year)
+            return a.year < b.year;
+        return a.mergedTerm < b.mergedTerm;
+    });
+
+    QVector<TrendPoint> points;
+    double cumGpaCred = 0.0, cumWGpa = 0.0, cumWScore = 0.0;
+
+    for (const MergedBucket &b : buckets) {
+        cumGpaCred += b.gpaCredit;
+        cumWGpa    += b.weightedGpa;
+        cumWScore  += b.weightedScore;
+
+        if (b.gpaCredit <= 0.0)
+            continue;
+
+        TrendPoint pt;
+        if (b.mergedTerm == 0) {
+            pt.axisLabel = english
+                ? QString("%1\nTerm 1").arg(b.year)
+                : QString("%1\n第1学期").arg(b.year);
+            pt.fullTitle = english
+                ? QString("%1 Term 1").arg(b.year)
+                : QString("%1学年第1学期").arg(b.year);
+        } else if (b.hasTerm2 && b.hasSummer) {
+            pt.axisLabel = english
+                ? QString("%1\nTerm 2+Summer").arg(b.year)
+                : QString("%1\n第2+小学期").arg(b.year);
+            pt.fullTitle = english
+                ? QString("%1 Term 2 (incl. Summer)").arg(b.year)
+                : QString("%1学年第2学期（含小学期）").arg(b.year);
+        } else if (b.hasSummer) {
+            pt.axisLabel = english
+                ? QString("%1\nTerm 2 (Summer)").arg(b.year)
+                : QString("%1\n第2学期(小学期)").arg(b.year);
+            pt.fullTitle = english
+                ? QString("%1 Term 2 (Summer)").arg(b.year)
+                : QString("%1学年第2学期（小学期）").arg(b.year);
+        } else {
+            pt.axisLabel = english
+                ? QString("%1\nTerm 2").arg(b.year)
+                : QString("%1\n第2学期").arg(b.year);
+            pt.fullTitle = english
+                ? QString("%1 Term 2").arg(b.year)
+                : QString("%1学年第2学期").arg(b.year);
+        }
+
+        pt.termCredit = b.totalCredit;
+        pt.gpaCredit  = b.gpaCredit;
+        pt.termGpa    = b.weightedGpa / b.gpaCredit;
+        pt.termScore  = b.weightedScore / b.gpaCredit;
+        pt.cumGpa     = cumWGpa / cumGpaCred;
+        pt.cumScore   = cumWScore / cumGpaCred;
+        points.push_back(pt);
+    }
+
+    TrendDialog dlg(points, english, this);
+    dlg.exec();
+}
+
+void GpaWindow::showCurriculum()
+{
+    commitTableToModel();
+    updateGpaColumn();
+
+    CurriculumDialog dlg(curriculumPlan, semesters, english, this);
+    dlg.exec();
+
+    // 将课程归类结果同步回当前表格并立即持久化
+    loadModelToTable();
+    save();
+}
+
 // ---------------- 持久化 ----------------
 
 QString GpaWindow::dataFilePath() const
@@ -560,16 +741,71 @@ void GpaWindow::load()
             for (const QJsonValue &cv : so.value("courses").toArray()) {
                 QJsonObject co = cv.toObject();
                 Course c;
-                c.name   = co.value("name").toString();
-                c.nameEn = co.value("nameEn").toString();
-                c.credit = co.value("credit").toString();
-                c.score  = co.value("score").toString();
+                c.name       = co.value("name").toString();
+                c.nameEn     = co.value("nameEn").toString();
+                c.credit     = co.value("credit").toString();
+                c.score      = co.value("score").toString();
+                c.categoryId = co.value("categoryId").toString();
+                c.hours      = co.value("hours").toString();
                 sem.courses.push_back(c);
             }
             semesters.push_back(sem);
         }
         currentIndex = doc.object().value("currentIndex").toInt(0);
         english      = doc.object().value("english").toBool(false);
+
+        if (doc.object().contains("curriculum")) {
+            QJsonObject curObj = doc.object().value("curriculum").toObject();
+            curriculumPlan = {};
+            curriculumPlan.majorName       = curObj.value("majorName").toString();
+            curriculumPlan.minTotalCredits = curObj.value("minTotalCredits").toDouble(0.0);
+            curriculumPlan.rawTotalText    = curObj.value("rawTotalText").toString();
+            curriculumPlan.genEdMinTotal   = curObj.value("genEdMinTotal").toDouble(0.0);
+
+            for (const QJsonValue &gv : curObj.value("groups").toArray()) {
+                QJsonObject go = gv.toObject();
+                CurriculumGroup g;
+                g.code       = go.value("code").toString();
+                g.name       = go.value("name").toString();
+                g.minCredits = go.value("minCredits").toDouble(0.0);
+                g.rawReqText = go.value("rawReqText").toString();
+                curriculumPlan.groups.push_back(g);
+            }
+            for (const QJsonValue &cv : curObj.value("categories").toArray()) {
+                QJsonObject cao = cv.toObject();
+                CurriculumCategory cat;
+                cat.id            = cao.value("id").toString();
+                cat.groupCode     = cao.value("groupCode").toString();
+                cat.name          = cao.value("name").toString();
+                cat.minRequired   = cao.value("minRequired").toDouble(0.0);
+                cat.unit          = cao.value("unit").toString("学分");
+                cat.rawReqText    = cao.value("rawReqText").toString();
+                cat.isGenEdSeries = cao.value("isGenEdSeries").toBool(false);
+                cat.extraHours    = cao.value("extraHours").toDouble(0.0);
+
+                // 兼容自动升级：若旧存档中通识教育课还是未拆分的单一类别，自动展开为四个系列
+                if (!cat.isGenEdSeries && cat.name.contains("通识教育") && cat.unit == "学分" &&
+                    !curObj.contains("genEdMinTotal")) {
+                    curriculumPlan.genEdMinTotal = cat.minRequired;
+                    const QStringList romans = {"Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ"};
+                    const QStringList titles = {"人类文明及其传统", "现代社会及其问题", "艺术与人文", "数学、自然与技术"};
+                    for (int s = 0; s < 4; ++s) {
+                        CurriculumCategory sub;
+                        sub.id            = QString("%1-%2").arg(cat.id).arg(s + 1);
+                        sub.groupCode     = cat.groupCode;
+                        sub.name          = QString("%1-%2 %3").arg(cat.id, romans[s], titles[s]);
+                        sub.minRequired   = 2.0;
+                        sub.unit          = "学分";
+                        sub.rawReqText    = QString("≥2 学分（通识四类总计 ≥%1 学分）")
+                                                .arg(curriculumPlan.genEdMinTotal, 0, 'g', -1);
+                        sub.isGenEdSeries = true;
+                        curriculumPlan.categories.push_back(sub);
+                    }
+                } else {
+                    curriculumPlan.categories.push_back(cat);
+                }
+            }
+        }
     }
 
     // 没有任何数据时，建立一个默认学期
@@ -605,16 +841,52 @@ void GpaWindow::save()
             co["nameEn"] = c.nameEn;
             co["credit"] = c.credit;
             co["score"]  = c.score;
+            if (!c.categoryId.isEmpty())
+                co["categoryId"] = c.categoryId;
+            if (!c.hours.isEmpty())
+                co["hours"] = c.hours;
             courseArr.append(co);
         }
         so["courses"] = courseArr;
         semArr.append(so);
     }
 
+    QJsonObject curObj;
+    curObj["majorName"]       = curriculumPlan.majorName;
+    curObj["minTotalCredits"] = curriculumPlan.minTotalCredits;
+    curObj["rawTotalText"]    = curriculumPlan.rawTotalText;
+    curObj["genEdMinTotal"]   = curriculumPlan.genEdMinTotal;
+    QJsonArray grpArr;
+    for (const CurriculumGroup &g : curriculumPlan.groups) {
+        QJsonObject go;
+        go["code"]       = g.code;
+        go["name"]       = g.name;
+        go["minCredits"] = g.minCredits;
+        go["rawReqText"] = g.rawReqText;
+        grpArr.append(go);
+    }
+    curObj["groups"] = grpArr;
+    QJsonArray catArr;
+    for (const CurriculumCategory &cat : curriculumPlan.categories) {
+        QJsonObject cao;
+        cao["id"]            = cat.id;
+        cao["groupCode"]     = cat.groupCode;
+        cao["name"]          = cat.name;
+        cao["minRequired"]   = cat.minRequired;
+        cao["unit"]          = cat.unit;
+        cao["rawReqText"]    = cat.rawReqText;
+        cao["isGenEdSeries"] = cat.isGenEdSeries;
+        if (cat.extraHours > 0.0)
+            cao["extraHours"] = cat.extraHours;
+        catArr.append(cao);
+    }
+    curObj["categories"] = catArr;
+
     QJsonObject root;
-    root["semesters"]   = semArr;
+    root["semesters"]    = semArr;
     root["currentIndex"] = currentIndex;
     root["english"]      = english;
+    root["curriculum"]   = curObj;
 
     const QByteArray data = QJsonDocument(root).toJson();
 

@@ -4,6 +4,7 @@
 #include <QWidget>
 #include <QVector>
 #include <QString>
+#include "CurriculumParser.h"
 
 class QTableWidget;
 class QLabel;
@@ -16,6 +17,8 @@ struct Course {
     QString nameEn;     // 英文课名
     QString credit;
     QString score;
+    QString categoryId; // 归属的培养方案类别 ID（空串表示未分类）
+    QString hours;      // 课程学时（用于劳动教育等按学时要求的类别）
 };
 
 // 一个学期
@@ -40,6 +43,8 @@ private slots:
     void removeSelectedRows();
     void clearCurrentSemester();
     void calculate();
+    void showTrendChart();              // 弹出绩点/加权均分变化趋势折线图
+    void showCurriculum();              // 弹出培养方案导入与毕业学分统计窗口
 
     void addSemester();
     void renameSemester();
@@ -89,9 +94,10 @@ private:
     QLabel      *semLabel;
     QPushButton *addSemBtn, *renameSemBtn, *delSemBtn;
     QLabel      *hintLabel;
-    QPushButton *addBtn, *removeBtn, *clearBtn, *calcBtn;
+    QPushButton *addBtn, *removeBtn, *clearBtn, *calcBtn, *trendBtn, *curriculumBtn;
 
     QVector<Semester> semesters;
+    CurriculumPlan    curriculumPlan;
     int  currentIndex = 0;
     bool loadingTable = false;          // 防止载入表格时触发提交
     bool english = false;               // 当前是否英文界面
